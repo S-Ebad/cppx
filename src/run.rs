@@ -18,9 +18,8 @@ impl Run {
             run_target,
         } = self.build.build_project()?;
 
-        let target_name = run_target.ok_or_else(|| {
-            anyhow::anyhow!("this project has no run target, set one in .cppx.json")
-        })?;
+        let target_name =
+            run_target.ok_or_else(|| anyhow::anyhow!("this project has no run target"))?;
 
         let exe_path = find_executable(&build_dir, profile.as_str(), &target_name)?;
 

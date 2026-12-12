@@ -24,13 +24,12 @@ impl Clean {
             },
         )?;
 
-        let config = crate::config::Config::get_config(&project)?.unwrap_or_default();
+        let config = crate::config::Config::default();
         let build_dir = project.join(&config.build_dir);
 
         anyhow::ensure!(build_dir.is_dir(), "no build directory to clean");
 
-        // the config is already validated, but this deletes files, so check the
-        // resolved path too (a symlinked build dir could point anywhere)
+        // this deletes files, so check the resolved path (a symlinked build dir could point anywhere)
         let real_project = std::fs::canonicalize(&project)
             .with_context(|| format!("failed to resolve {project:?}"))?;
         let real_build = std::fs::canonicalize(&build_dir)

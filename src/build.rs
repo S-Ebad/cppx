@@ -2,7 +2,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, process::Command};
 
-use crate::config::{CONFIG_FILE, Config};
+use crate::config::Config;
 
 #[derive(clap::Args)]
 pub struct Build {
@@ -39,24 +39,19 @@ pub struct Build {
     config_args: Vec<String>,
 }
 
-// spelled the same in .cppx.json as on the command line; the capitalised
-// aliases keep configs written by older cppx versions working
+// spelled the same in config files as on the command line
 #[derive(Serialize, Deserialize, clap::ValueEnum, Clone, Copy, Default, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum BuildType {
     #[default]
-    #[serde(alias = "Debug")]
     Debug,
-    #[serde(alias = "Release")]
     Release,
 }
 
 #[derive(Serialize, Deserialize, clap::ValueEnum, Debug, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]
 pub enum Generator {
-    #[serde(alias = "Makefile")]
     Makefile,
-    #[serde(alias = "Ninja")]
     Ninja,
 }
 
@@ -82,13 +77,9 @@ pub fn find_project(base_path: &std::path::Path) -> Option<PathBuf> {
     let resolved_path = fs::canonicalize(base_path).ok()?;
     let has_cmake = |dir: &&std::path::Path| dir.join("CMakeLists.txt").is_file();
 
-    // a .cppx.json marks the real root, even when a subdirectory (add_subdirectory)
-    // has a CMakeLists.txt of its own
     resolved_path
         .ancestors()
-        .filter(has_cmake)
-        .find(|dir| dir.join(CONFIG_FILE).is_file())
-        .or_else(|| resolved_path.ancestors().find(has_cmake))
+        .find(has_cmake)
         .map(|dir| dir.to_path_buf())
 }
 
@@ -171,7 +162,7 @@ impl Build {
         let configure_flags_given: bool;
 
         {
-            let mut config = Config::get_config(&project)?.unwrap_or_default();
+            let mut config = Config::default();
             let requested = if self.parallel {
                 0
             } else {
@@ -293,17 +284,6 @@ mod tests {
         fs::create_dir_all(dir.path().join("src/deep")).unwrap();
 
         let found = find_project(&dir.path().join("src/deep")).unwrap();
-        assert_eq!(found, fs::canonicalize(dir.path()).unwrap());
-    }
-
-    #[test]
-    fn prefers_directory_with_config_over_nested_cmakelists() {
-        let dir = tempfile::tempdir().unwrap();
-        touch(&dir.path().join("CMakeLists.txt"));
-        touch(&dir.path().join(CONFIG_FILE));
-        touch(&dir.path().join("sub/CMakeLists.txt"));
-
-        let found = find_project(&dir.path().join("sub")).unwrap();
         assert_eq!(found, fs::canonicalize(dir.path()).unwrap());
     }
 

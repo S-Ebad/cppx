@@ -44,13 +44,7 @@ fn new_exe_layout() {
     assert_ok(&cppx(tmp.path(), &["new", "app"]));
 
     let p = tmp.path().join("app");
-    for f in [
-        "CMakeLists.txt",
-        ".cppx.json",
-        ".clangd",
-        ".gitignore",
-        "src/main.cpp",
-    ] {
+    for f in ["CMakeLists.txt", ".clangd", ".gitignore", "src/main.cpp"] {
         assert!(p.join(f).is_file(), "missing {f}");
     }
     assert!(p.join("include").is_dir());
@@ -76,7 +70,7 @@ fn new_c_project_from_std() {
 }
 
 #[test]
-fn compiler_goes_to_config_not_cmakelists() {
+fn compiler_stays_out_of_cmakelists() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(&cppx(tmp.path(), &["new", "app", "--compiler", "clang"]));
     let p = tmp.path().join("app");
@@ -84,21 +78,9 @@ fn compiler_goes_to_config_not_cmakelists() {
     let cmake = fs::read_to_string(p.join("CMakeLists.txt")).unwrap();
     assert!(!cmake.contains("CMAKE_CXX_COMPILER "));
 
-    let config = fs::read_to_string(p.join(".cppx.json")).unwrap();
-    assert!(config.contains("CMAKE_CXX_COMPILER=clang++"));
-
-    assert_ok(&cppx(&p, &["build"]));
+    assert_ok(&cppx(&p, &["build", "-D", "CMAKE_CXX_COMPILER=clang++"]));
     let cache = fs::read_to_string(p.join("build/Debug/CMakeCache.txt")).unwrap();
     assert!(cache.contains("CMAKE_CXX_COMPILER_ID:INTERNAL=Clang") || cache.contains("clang++"));
-}
-
-#[test]
-fn no_compiler_flag_leaves_choice_to_cmake() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert_ok(&cppx(tmp.path(), &["new", "app"]));
-
-    let config = fs::read_to_string(tmp.path().join("app/.cppx.json")).unwrap();
-    assert!(!config.contains("COMPILER"));
 }
 
 #[test]
@@ -120,6 +102,7 @@ fn new_refuses_existing_directory() {
 }
 
 #[test]
+#[ignore = "no run target until cppx.toml is read"]
 fn run_exe_passes_args_and_exit_code() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(&cppx(tmp.path(), &["new", "app"]));
@@ -137,6 +120,7 @@ fn run_exe_passes_args_and_exit_code() {
 }
 
 #[test]
+#[ignore = "no run target until cppx.toml is read"]
 fn run_from_subdirectory_finds_project() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(&cppx(tmp.path(), &["new", "app"]));
@@ -147,6 +131,7 @@ fn run_from_subdirectory_finds_project() {
 }
 
 #[test]
+#[ignore = "no run target until cppx.toml is read"]
 fn run_uses_name_override() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(&cppx(tmp.path(), &["new", "dir", "--name", "other"]));
@@ -185,6 +170,7 @@ fn build_warns_about_ignored_configure_flags() {
 }
 
 #[test]
+#[ignore = "no run target until cppx.toml is read"]
 fn run_release_with_multi_config_generator() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(&cppx(tmp.path(), &["new", "app"]));
@@ -218,6 +204,7 @@ fn run_library_has_no_target() {
 }
 
 #[test]
+#[ignore = "no run target until cppx.toml is read"]
 fn header_only_runs_scratch_test() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(&cppx(tmp.path(), &["new", "hdr", "--type", "header"]));
@@ -256,52 +243,6 @@ fn header_only_nests_without_test_target() {
     assert!(!String::from_utf8_lossy(&help.stdout).contains("hdr_test"));
 }
 
-#[test]
-fn clean_respects_build_dir_config() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert_ok(&cppx(tmp.path(), &["new", "app"]));
-    let p = tmp.path().join("app");
-
-    fs::write(
-        p.join(".cppx.json"),
-        r#"{ "run-target": "app", "build-dir": "out" }"#,
-    )
-    .unwrap();
-
-    assert_ok(&cppx(&p, &["build"]));
-    assert!(p.join("out/Debug").is_dir());
-
-    assert_ok(&cppx(&p, &["clean"]));
-    assert!(!p.join("out").exists());
-
-    // nothing left to clean
-    assert!(!cppx(&p, &["clean"]).status.success());
-}
-
-#[test]
-fn clean_refuses_build_dir_outside_project() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert_ok(&cppx(tmp.path(), &["new", "app"]));
-    let p = tmp.path().join("app");
-
-    // each of these used to resolve to the project root or above it
-    for bad in ["", ".", "..", "../app"] {
-        fs::write(
-            p.join(".cppx.json"),
-            format!(r#"{{ "run-target": "app", "build-dir": "{bad}" }}"#),
-        )
-        .unwrap();
-
-        let out = cppx(&p, &["clean"]);
-        assert!(!out.status.success(), "build-dir {bad:?} was accepted");
-        assert!(stderr(&out).contains("build-dir"), "{}", stderr(&out));
-        assert!(
-            p.join("src/main.cpp").is_file(),
-            "{bad:?} deleted the project"
-        );
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn clean_refuses_symlinked_build_dir_outside_project() {
@@ -337,34 +278,7 @@ fn new_rejects_names_cmake_cannot_use() {
 
     // dashes and underscores are fine
     assert_ok(&cppx(tmp.path(), &["new", "my-cool_app"]));
-    let out = cppx(&tmp.path().join("my-cool_app"), &["run"]);
-    assert_ok(&out);
-    assert!(stdout(&out).contains("Hello from my_cool_app"));
-}
-
-#[test]
-fn config_with_typo_or_bad_target_is_rejected() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert_ok(&cppx(tmp.path(), &["new", "app"]));
-    let p = tmp.path().join("app");
-
-    fs::write(p.join(".cppx.json"), r#"{ "build_dir": "out" }"#).unwrap();
-    let out = cppx(&p, &["build"]);
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("build_dir"), "{}", stderr(&out));
-
-    fs::write(p.join(".cppx.json"), r#"{ "run-target": "my app" }"#).unwrap();
-    assert!(!cppx(&p, &["build"]).status.success());
-}
-
-#[test]
-fn new_writes_portable_config() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert_ok(&cppx(tmp.path(), &["new", "app"]));
-
-    let config = fs::read_to_string(tmp.path().join("app/.cppx.json")).unwrap();
-    assert!(config.contains(r#""jobs": 0"#), "{config}");
-    assert!(config.contains(r#""build-type": "debug""#), "{config}");
+    assert_ok(&cppx(&tmp.path().join("my-cool_app"), &["build"]));
 }
 
 #[test]
@@ -374,12 +288,6 @@ fn zero_jobs_means_all_cores() {
     let p = tmp.path().join("app");
 
     assert_ok(&cppx(&p, &["build", "-j", "0"]));
-    fs::write(
-        p.join(".cppx.json"),
-        r#"{ "run-target": "app", "jobs": 0 }"#,
-    )
-    .unwrap();
-    assert_ok(&cppx(&p, &["run"]));
 }
 
 #[test]
@@ -387,7 +295,7 @@ fn c89_templates_compile_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
 
     assert_ok(&cppx(tmp.path(), &["new", "e89", "--std", "c89"]));
-    let out = cppx(&tmp.path().join("e89"), &["run"]);
+    let out = cppx(&tmp.path().join("e89"), &["build"]);
     assert_ok(&out);
     assert_no_warnings(&out);
 
@@ -437,6 +345,7 @@ fn library_gets_a_public_header() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "no run target until cppx.toml is read"]
 fn run_reports_signal_like_a_shell() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(&cppx(tmp.path(), &["new", "app"]));

@@ -19,7 +19,7 @@ pub struct New {
     #[arg(long, value_parser = parse_name)]
     name: Option<String>,
 
-    /// Compiler to configure with; stored in .cppx.json, not CMakeLists.txt.
+    /// Compiler to configure with. Not saved anywhere yet.
     /// Without it, CMake picks one as usual (honouring CC/CXX).
     #[arg(long)]
     compiler: Option<Compiler>,
@@ -364,26 +364,11 @@ impl New {
             compiler_bin.unwrap_or("cmake default")
         );
 
-        {
-            let mut project_name = project_name;
-            let run_target = match type_ {
-                ProjectType::Header => {
-                    project_name.push_str("_test");
-                    Some(project_name)
-                }
-                ProjectType::Lib => None,
-                ProjectType::Exe => Some(project_name),
-            };
-
-            // kept out of CMakeLists.txt so the project still builds with any
-            // toolchain and can be nested via add_subdirectory
-            let cmake_options = compiler_bin
-                .map(|bin| format!("CMAKE_{lang}_COMPILER={bin}"))
-                .into_iter()
-                .collect();
-
-            let config = crate::config::Config::new(run_target, cmake_options);
-            config.make_config(&project)?;
+        // deliberately not written to CMakeLists.txt, and there is no config file yet
+        if let Some(bin) = compiler_bin {
+            eprintln!(
+                "warning: --compiler is not saved yet, use `cppx build -D CMAKE_{lang}_COMPILER={bin}`"
+            );
         }
 
         Ok(())
