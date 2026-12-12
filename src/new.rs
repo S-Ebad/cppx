@@ -1,6 +1,6 @@
+use crate::config::validate_name;
 use crate::template;
 
-use serde::{Deserialize, Serialize};
 use std::fs;
 use strfmt::strfmt;
 
@@ -44,9 +44,9 @@ enum Lang {
     C,
 }
 
-#[derive(Debug, Clone, Copy, Default, clap::ValueEnum, Serialize, Deserialize)]
+// deliberately no Default: without --compiler, CMake chooses
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Compiler {
-    #[default]
     Gcc,
     Clang,
 }
@@ -191,19 +191,12 @@ impl std::fmt::Display for ProjectType {
 }
 
 fn parse_name(s: &str) -> Result<String, String> {
-    if s.is_empty() {
-        Err("name cannot be empty".to_string())
-    } else {
-        Ok(s.to_string())
-    }
+    validate_name(s).map(|()| s.to_string())
 }
 
+/// Turns a validated name into a C/C++ identifier.
 fn sanitize(name: &str) -> String {
-    let mut result = name
-        .chars()
-        .map(|c| if c == '-' { '_' } else { c })
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect::<String>();
+    let mut result = name.replace('-', "_");
 
     if result.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         result.insert(0, '_');
@@ -246,6 +239,13 @@ impl New {
                 .ok_or_else(|| anyhow::anyhow!("project name is not a valid UTF-8"))?
                 .to_string(),
         };
+
+        // --name is checked by clap; a name taken from the path needs the same check
+        validate_name(&project_name).map_err(|e| {
+            anyhow::anyhow!(
+                "invalid project name: {e} (pick another directory name or pass --name)"
+            )
+        })?;
 
         let project_ident = sanitize(&project_name);
 
@@ -310,6 +310,15 @@ impl New {
 
                 fs::create_dir(&src)?;
                 fs::write(src.join(src_file), template)?;
+
+                // a library's public header, which its source includes
+                if type_ == ProjectType::Lib {
+                    let header = match lang {
+                        Lang::Cpp => strfmt(template::LIB_HPP, &vars)?,
+                        Lang::C => strfmt(template::LIB_H, &vars)?,
+                    };
+                    fs::write(include.join(hdr_file), header)?;
+                }
             }
             ProjectType::Header => {
                 let (template_hdr, template_src) = match lang {
@@ -331,21 +340,22 @@ impl New {
 
         fs::write(project.join(".gitignore"), gitignore)?;
 
-        if let Err(err) = std::process::Command::new("git")
+        match std::process::Command::new("git")
             .arg("init")
             .current_dir(&project)
             .output()
         {
-            eprintln!("failed to initialize git: {}", err);
+            Ok(out) if out.status.success() => {}
+            Ok(out) => eprintln!(
+                "warning: git init failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Err(err) => eprintln!("warning: failed to run git init: {err}"),
         }
 
-        #[cfg(windows)]
-        eprintln!(
-            "warning: symlinking compile_commands.json is not supported on Windows; clangd may not find it automatically"
-        );
-
         println!(
-            "Created: {} (lang={}, std={}, no-clangd={:?}, type={:?}, compiler={})",
+            "Created: {} (lang={}, std={}, no-clangd={}, type={}, compiler={})",
             project_name,
             lang,
             std,
@@ -401,7 +411,6 @@ mod tests {
     #[test]
     fn sanitize_makes_valid_identifiers() {
         assert_eq!(sanitize("my-project"), "my_project");
-        assert_eq!(sanitize("hello.world!"), "helloworld");
         assert_eq!(sanitize("2fast"), "_2fast");
         assert_eq!(sanitize("already_ok"), "already_ok");
     }
@@ -429,6 +438,7 @@ mod tests {
     #[test]
     fn empty_name_is_rejected() {
         assert!(parse_name("").is_err());
+        assert!(parse_name("my app").is_err());
         assert_eq!(parse_name("x").unwrap(), "x");
     }
 }

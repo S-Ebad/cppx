@@ -31,15 +31,28 @@ impl Run {
 
         if !status.success() {
             // hand the program's own exit code back to the shell
-            std::process::exit(status.code().unwrap_or(1));
+            std::process::exit(exit_code(status));
         }
 
         Ok(())
     }
 }
 
+/// The program's exit code, or 128 + signal number when a signal killed it,
+/// the way shells report it.
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    status.code().unwrap_or(1)
+}
+
 /// Single-config generators put the binary in the build dir itself, multi-config
-/// ones (Visual Studio, Ninja Multi-Config) nest it in a per-config subdirectory.
+/// ones (Ninja Multi-Config) nest it in a per-config subdirectory.
 fn find_executable(build_dir: &Path, profile: &str, target: &str) -> anyhow::Result<PathBuf> {
     let candidates = [build_dir.join(target), build_dir.join(profile).join(target)];
 

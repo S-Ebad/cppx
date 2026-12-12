@@ -1,6 +1,6 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use std::{fs, num::NonZeroU16, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf, process::Command};
 
 use crate::config::{CONFIG_FILE, Config};
 
@@ -15,9 +15,11 @@ pub struct Build {
     #[arg(long)]
     reconfigure: bool,
 
+    /// Parallel build jobs; 0 means every available core
     #[arg(short, long)]
-    jobs: Option<NonZeroU16>,
+    jobs: Option<u16>,
 
+    /// Use every available core (same as -j 0)
     #[arg(long, conflicts_with = "jobs")]
     parallel: bool,
 
@@ -37,18 +39,25 @@ pub struct Build {
     config_args: Vec<String>,
 }
 
+// spelled the same in .cppx.json as on the command line; the capitalised
+// aliases keep configs written by older cppx versions working
 #[derive(Serialize, Deserialize, clap::ValueEnum, Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub enum BuildType {
     #[default]
+    #[serde(alias = "Debug")]
     Debug,
+    #[serde(alias = "Release")]
     Release,
 }
 
 #[derive(Serialize, Deserialize, clap::ValueEnum, Debug, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
 pub enum Generator {
+    #[serde(alias = "Makefile")]
     Makefile,
+    #[serde(alias = "Ninja")]
     Ninja,
-    VisualStudio,
 }
 
 impl Generator {
@@ -56,7 +65,6 @@ impl Generator {
         match self {
             Generator::Makefile => "Unix Makefiles",
             Generator::Ninja => "Ninja",
-            Generator::VisualStudio => "Visual Studio 17 2022",
         }
     }
 }
@@ -95,16 +103,26 @@ pub fn validate_project(path: &std::path::Path) -> anyhow::Result<()> {
 }
 
 #[cfg(unix)]
-fn symlink(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(src, dst)
+fn link_file(src: &std::path::Path, dst: &std::path::Path) -> anyhow::Result<()> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("destination has no parent"))?;
+    let relative = pathdiff::diff_paths(src, parent)
+        .ok_or_else(|| anyhow::anyhow!("failed to compute relative path"))?;
+
+    std::os::unix::fs::symlink(&relative, dst).context("failed to create symlink")
 }
 
+// symlinks need admin rights or developer mode on Windows, so copy instead;
+// it is refreshed after every build anyway
 #[cfg(windows)]
-fn symlink(_: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
-    Ok(())
+fn link_file(src: &std::path::Path, dst: &std::path::Path) -> anyhow::Result<()> {
+    fs::copy(src, dst)
+        .map(|_| ())
+        .context("failed to copy compile_commands.json")
 }
 
-fn symlink_compile_commands(
+fn link_compile_commands(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
 ) -> anyhow::Result<()> {
@@ -119,13 +137,7 @@ fn symlink_compile_commands(
         fs::remove_file(dst).with_context(|| format!("failed to delete {dst:?}"))?;
     }
 
-    let parent = dst
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("destination has no parent"))?;
-    let relative = pathdiff::diff_paths(src, parent)
-        .ok_or_else(|| anyhow::anyhow!("failed to compute relative path"))?;
-
-    symlink(&relative, dst).context("failed to create symlink")
+    link_file(src, dst)
 }
 
 /// What a finished build hands to `run`.
@@ -160,17 +172,24 @@ impl Build {
 
         {
             let mut config = Config::get_config(&project)?.unwrap_or_default();
-            let max_jobs = std::thread::available_parallelism()
-                .map(|n| n.get() as u16)
-                .unwrap_or_else(|_| {
-                    eprintln!("warning: could not detect available parallelism, defaulting to 1");
-                    1
-                });
-
-            jobs = if self.parallel {
-                max_jobs
+            let requested = if self.parallel {
+                0
             } else {
-                self.jobs.map(NonZeroU16::get).unwrap_or(config.jobs)
+                self.jobs.unwrap_or(config.jobs)
+            };
+
+            // 0 means "all cores", resolved here so a config stays portable
+            jobs = if requested == 0 {
+                std::thread::available_parallelism()
+                    .map(|n| u16::try_from(n.get()).unwrap_or(u16::MAX))
+                    .unwrap_or_else(|_| {
+                        eprintln!(
+                            "warning: could not detect available parallelism, defaulting to 1"
+                        );
+                        1
+                    })
+            } else {
+                requested
             };
 
             profile = self.profile.unwrap_or(config.profile);
@@ -232,7 +251,7 @@ impl Build {
             .arg(&build_dir_rel)
             .arg("-j")
             .arg(jobs.to_string())
-            // multi-config generators (Visual Studio, Ninja Multi-Config) ignore
+            // multi-config generators (Ninja Multi-Config) ignore
             // CMAKE_BUILD_TYPE and pick the config here; single-config ones ignore this
             .arg("--config")
             .arg(profile.as_str())
@@ -247,7 +266,7 @@ impl Build {
             let src = build_dir.join("compile_commands.json");
             let dst = project.join(&build).join("compile_commands.json");
 
-            symlink_compile_commands(src, dst)?;
+            link_compile_commands(src, dst)?;
         }
 
         Ok(BuildOutput {
@@ -302,13 +321,13 @@ mod tests {
         let dst = dir.path().join("build/compile_commands.json");
         touch(&src);
 
-        symlink_compile_commands(&src, &dst).unwrap();
+        link_compile_commands(&src, &dst).unwrap();
         assert_eq!(
             fs::read_link(&dst).unwrap(),
             PathBuf::from("Debug/compile_commands.json")
         );
 
         // re-linking over an existing link must work
-        symlink_compile_commands(&src, &dst).unwrap();
+        link_compile_commands(&src, &dst).unwrap();
     }
 }

@@ -22,6 +22,12 @@ fn stderr(out: &Output) -> String {
 }
 
 #[track_caller]
+fn assert_no_warnings(out: &Output) {
+    let all = format!("{}{}", stdout(out), stderr(out));
+    assert!(!all.contains("warning"), "compiler warnings:\n{all}");
+}
+
+#[track_caller]
 fn assert_ok(out: &Output) {
     assert!(
         out.status.success(),
@@ -270,4 +276,183 @@ fn clean_respects_build_dir_config() {
 
     // nothing left to clean
     assert!(!cppx(&p, &["clean"]).status.success());
+}
+
+#[test]
+fn clean_refuses_build_dir_outside_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_ok(&cppx(tmp.path(), &["new", "app"]));
+    let p = tmp.path().join("app");
+
+    // each of these used to resolve to the project root or above it
+    for bad in ["", ".", "..", "../app"] {
+        fs::write(
+            p.join(".cppx.json"),
+            format!(r#"{{ "run-target": "app", "build-dir": "{bad}" }}"#),
+        )
+        .unwrap();
+
+        let out = cppx(&p, &["clean"]);
+        assert!(!out.status.success(), "build-dir {bad:?} was accepted");
+        assert!(stderr(&out).contains("build-dir"), "{}", stderr(&out));
+        assert!(
+            p.join("src/main.cpp").is_file(),
+            "{bad:?} deleted the project"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_refuses_symlinked_build_dir_outside_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_ok(&cppx(tmp.path(), &["new", "app"]));
+    let p = tmp.path().join("app");
+
+    let outside = tmp.path().join("precious");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), "").unwrap();
+    std::os::unix::fs::symlink(&outside, p.join("build")).unwrap();
+
+    assert!(!cppx(&p, &["clean"]).status.success());
+    assert!(outside.join("keep.txt").is_file());
+}
+
+#[test]
+fn new_rejects_names_cmake_cannot_use() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // from the directory name
+    assert!(!cppx(tmp.path(), &["new", "my app"]).status.success());
+    assert!(!tmp.path().join("my app").exists());
+    assert!(!cppx(tmp.path(), &["new", "c++thing"]).status.success());
+
+    // from --name
+    assert!(
+        !cppx(tmp.path(), &["new", "ok", "--name", "a.b"])
+            .status
+            .success()
+    );
+    assert!(!tmp.path().join("ok").exists());
+
+    // dashes and underscores are fine
+    assert_ok(&cppx(tmp.path(), &["new", "my-cool_app"]));
+    let out = cppx(&tmp.path().join("my-cool_app"), &["run"]);
+    assert_ok(&out);
+    assert!(stdout(&out).contains("Hello from my_cool_app"));
+}
+
+#[test]
+fn config_with_typo_or_bad_target_is_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_ok(&cppx(tmp.path(), &["new", "app"]));
+    let p = tmp.path().join("app");
+
+    fs::write(p.join(".cppx.json"), r#"{ "build_dir": "out" }"#).unwrap();
+    let out = cppx(&p, &["build"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("build_dir"), "{}", stderr(&out));
+
+    fs::write(p.join(".cppx.json"), r#"{ "run-target": "my app" }"#).unwrap();
+    assert!(!cppx(&p, &["build"]).status.success());
+}
+
+#[test]
+fn new_writes_portable_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_ok(&cppx(tmp.path(), &["new", "app"]));
+
+    let config = fs::read_to_string(tmp.path().join("app/.cppx.json")).unwrap();
+    assert!(config.contains(r#""jobs": 0"#), "{config}");
+    assert!(config.contains(r#""build-type": "debug""#), "{config}");
+}
+
+#[test]
+fn zero_jobs_means_all_cores() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_ok(&cppx(tmp.path(), &["new", "app"]));
+    let p = tmp.path().join("app");
+
+    assert_ok(&cppx(&p, &["build", "-j", "0"]));
+    fs::write(
+        p.join(".cppx.json"),
+        r#"{ "run-target": "app", "jobs": 0 }"#,
+    )
+    .unwrap();
+    assert_ok(&cppx(&p, &["run"]));
+}
+
+#[test]
+fn c89_templates_compile_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    assert_ok(&cppx(tmp.path(), &["new", "e89", "--std", "c89"]));
+    let out = cppx(&tmp.path().join("e89"), &["run"]);
+    assert_ok(&out);
+    assert_no_warnings(&out);
+
+    assert_ok(&cppx(
+        tmp.path(),
+        &["new", "l89", "--type", "lib", "--std", "c89"],
+    ));
+    let out = cppx(&tmp.path().join("l89"), &["build"]);
+    assert_ok(&out);
+    assert_no_warnings(&out);
+
+    // the header-only header has to survive being included in C89 mode
+    assert_ok(&cppx(
+        tmp.path(),
+        &["new", "h89", "--type", "header", "--std", "c89"],
+    ));
+    let h = tmp.path().join("h89");
+    fs::write(
+        h.join("main.c"),
+        "#define H89_IMPLEMENTATION\n#include \"main.h\"\nint main(void) { h89_hello(); return 0; }\n",
+    )
+    .unwrap();
+    let out = cppx(&h, &["build"]);
+    assert_ok(&out);
+    assert_no_warnings(&out);
+}
+
+#[test]
+fn library_gets_a_public_header() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    assert_ok(&cppx(tmp.path(), &["new", "cpplib", "--type", "lib"]));
+    let p = tmp.path().join("cpplib");
+    assert!(p.join("include/main.hpp").is_file());
+    assert_ok(&cppx(&p, &["build"]));
+
+    assert_ok(&cppx(
+        tmp.path(),
+        &["new", "clib", "--type", "lib", "--lang", "c"],
+    ));
+    let p = tmp.path().join("clib");
+    assert!(p.join("include/main.h").is_file());
+    let out = cppx(&p, &["build"]);
+    assert_ok(&out);
+    assert_no_warnings(&out);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_reports_signal_like_a_shell() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_ok(&cppx(tmp.path(), &["new", "app"]));
+    let p = tmp.path().join("app");
+
+    fs::write(
+        p.join("src/main.cpp"),
+        "#include <cstdlib>\nint main() { std::abort(); }\n",
+    )
+    .unwrap();
+
+    let out = cppx(&p, &["run"]);
+    assert_eq!(
+        out.status.code(),
+        Some(128 + 6),
+        "stderr:\n{}",
+        stderr(&out)
+    ); // SIGABRT
 }

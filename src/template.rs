@@ -100,29 +100,51 @@ pub const MAIN_C: &str = r#"#include <stdio.h>
 
 int main(void) {{
     printf("Hello from {PROJECT_IDENT}\n");
+    return 0;
 }}
 "#;
 
-pub const LIB_CPP: &str = r#"
+pub const LIB_HPP: &str = r#"#pragma once
+
+namespace {PROJECT_IDENT} {{
+
+void hello();
+
+}} // namespace {PROJECT_IDENT}
+"#;
+
+pub const LIB_CPP: &str = r#"#include "main.hpp"
+
 #include <iostream>
 
 namespace {PROJECT_IDENT} {{
-void main() {{
-    std::cout << "Hello from {PROJECT_IDENT}";
+
+void hello() {{
+    std::cout << "Hello from {PROJECT_IDENT}\n";
 }}
-}}
+
+}} // namespace {PROJECT_IDENT}
 "#;
 
-pub const LIB_C: &str = r#"
+// block comments only: C89 rejects // comments under -Wpedantic
+pub const LIB_H: &str = r#"#ifndef {PROJECT_GUARD}_H
+#define {PROJECT_GUARD}_H
+
+void {PROJECT_IDENT}_hello(void);
+
+#endif /* {PROJECT_GUARD}_H */
+"#;
+
+pub const LIB_C: &str = r#"#include "main.h"
+
 #include <stdio.h>
 
-void {PROJECT_IDENT}_main() {{
-    printf("Hello from {PROJECT_IDENT}");
+void {PROJECT_IDENT}_hello(void) {{
+    printf("Hello from {PROJECT_IDENT}\n");
 }}
 "#;
 
 pub const MAIN_HPP: &str = r#"#pragma once
-#include <iostream>
 
 namespace {PROJECT_IDENT} {{
 
@@ -133,19 +155,18 @@ inline void hello() {{
 }} // namespace {PROJECT_IDENT}
 "#;
 
-pub const MAIN_H: &str = r#"
-#ifndef {PROJECT_GUARD}_H
+// block comments only: C89 rejects // comments under -Wpedantic
+pub const MAIN_H: &str = r#"#ifndef {PROJECT_GUARD}_H
 #define {PROJECT_GUARD}_H
-#include <stdio.h>
 
 void {PROJECT_IDENT}_hello(void);
 
 #ifdef {PROJECT_GUARD}_IMPLEMENTATION
 void {PROJECT_IDENT}_hello(void) {{
-    // TODO: lib code
+    /* TODO: lib code */
 }}
-#endif // {PROJECT_GUARD}_IMPLEMENTATION
-#endif // {PROJECT_GUARD}_H
+#endif /* {PROJECT_GUARD}_IMPLEMENTATION */
+#endif /* {PROJECT_GUARD}_H */
 "#;
 
 pub const GITIGNORE: &str = r#"
